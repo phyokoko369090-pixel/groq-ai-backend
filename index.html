@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="my">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Groq AI Assistant</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; }
+    .app { width: 100%; max-width: 520px; min-height: 100vh; display: flex; flex-direction: column; padding: 14px; gap: 12px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 14px; }
+    h2, h3 { margin: 0 0 8px; font-size: 16px; }
+    input, select, button, textarea {
+      width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid #475569;
+      background: #0f172a; color: #f8fafc; font-size: 14px; margin-top: 6px;
+    }
+    button { background: #2563eb; border: none; font-weight: 600; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    button.secondary { background: #334155; }
+    .row { display: flex; gap: 8px; }
+    .row > * { flex: 1; margin-top: 0; }
+    .chat-box { flex: 1; max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px; background: #0f172a; border-radius: 10px; }
+    .msg { padding: 10px 12px; border-radius: 12px; max-width: 88%; white-space: pre-wrap; line-height: 1.45; font-size: 14px; }
+    .user { background: #2563eb; align-self: flex-end; }
+    .ai { background: #334155; align-self: flex-start; }
+    .meta { font-size: 12px; color: #94a3b8; margin-top: 6px; word-break: break-all; }
+    .hook-box { background: #090d16; border-left: 3px solid #38bdf8; padding: 8px 10px; border-radius: 8px; margin-top: 8px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="card">
+      <h2>Groq AI Assistant (MY / EN)</h2>
+      <label style="font-size:12px;color:#94a3b8;">Render Backend URL</label>
+      <input id="backendUrl" type="url" placeholder="https://groq-ai-backend-xxxx.onrender.com" />
+      <div class="meta" id="statusText">Status: Not connected</div>
+    </div>
+
+    <div class="card" id="authCard">
+      <h3>1. Login & 2-Step Verification (2FA)</h3>
+      <input id="emailInput" type="email" placeholder="yourname@gmail.com" />
+      <select id="providerSelect">
+        <option value="google">Sign in with Google</option>
+        <option value="email">Sign in with Email</option>
+      </select>
+      <button onclick="startLogin()">Send 2FA Code</button>
+
+      <div id="otpSection" style="display:none; margin-top:10px;">
+        <div class="meta" id="demoOtpHint"></div>
+        <input id="otpInput" type="text" placeholder="Enter 6-digit 2FA code" />
+        <button onclick="verifyOtp()">Verify 2FA & Unlock Chat</button>
+      </div>
+    </div>
+
+    <div class="card" id="chatCard" style="display:none; flex:1; display:flex; flex-direction:column;">
+      <h3>2. Chat, Voice, Gallery Image & Media Hooks</h3>
+      <div class="chat-box" id="chatBox"></div>
+
+      <div style="margin-top:8px;">
+        <input id="imageFile" type="file" accept="image/*" onchange="handleImageUpload()" />
+        <div class="meta" id="imageInfo">No gallery image attached.</div>
+      </div>
+
+      <textarea id="messageInput" rows="2" placeholder="မြန်မာလို သို့မဟုတ် English လို ရေးပါ (ဥပမာ - ဒီစာကို ချစ်ခင်စွာ ပြန်ဖြေပေးပါ / 10s video edit လုပ်ပေးပါ)..."></textarea>
+
+      <div class="row" style="margin-top:8px;">
+        <button onclick="sendMessage()">Send</button>
+        <button class="secondary" onclick="startVoiceInput()">🎤 Voice</button>
+        <button class="secondary" onclick="speakLastAi()">🔊 Speak</button>
+      </div>
+
+      <div id="hooksArea"></div>
+    </div>
+  </div>
+
+  <script>
+    let tempToken = "";
+    let accessToken = "";
+    let history = [];
+    let lastAiReply = "";
+    let attachedImageNote = "";
+
+    const urlInput = document.getElementById("backendUrl");
+    urlInput.value = localStorage.getItem("groq_backend_url") || "";
+    urlInput.addEventListener("change", () => {
+      localStorage.setItem("groq_backend_url", urlInput.value.trim());
+      checkHealth();
+    });
+
+    function getBaseUrl() {
+      return urlInput.value.trim().replace(/\/+$/, "");
+    }
+
+    async function checkHealth() {
+      const base = getBaseUrl();
+      if (!base) return;
+      try {
+        const res = await fetch(base + "/");
+        const data = await res.json();
+        document.getElementById("statusText").textContent =
+          data.status === "ok" ? "Status: Backend Online & Ready!" : "Status: Unexpected response";
+      } catch {
+        document.getElementById("statusText").textContent = "Status: Cannot reach backend (check URL)";
+      }
+    }
+    checkHealth();
+
+    async function startLogin() {
+      const base = getBaseUrl();
+      const email = document.getElementById("emailInput").value.trim();
+      const provider = document.getElementById("providerSelect").value;
+      if (!base || !email) return alert("Render URL နဲ့ Email ဖြည့်ပါဗျ။");
+
+      const res = await fetch(base + "/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, provider })
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.error || "Login failed");
+
+      tempToken = data.tempToken;
+      document.getElementById("otpSection").style.display = "block";
+      document.getElementById("demoOtpHint").textContent =
+        "2FA Code (Test): " + data.demoOtpForTesting;
+    }
+
+    async function verifyOtp() {
+      const base = getBaseUrl();
+      const code = document.getElementById("otpInput").value.trim();
+      const res = await fetch(base + "/api/auth/verify-2fa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tempToken, code })
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.error || "2FA verification failed");
+
+      accessToken = data.accessToken;
+      document.getElementById("authCard").style.display = "none";
+      document.getElementById("chatCard").style.display = "flex";
+      addBubble("ai", "မင်္ဂလာပါ! 2FA အောင်မြင်စွာ ပြီးစီးပါပြီ။ မြန်မာလိုရော English လိုပါ စကားပြောလို့ရပါပြီ။");
+    }
+
+    async function handleImageUpload() {
+      const fileInput = document.getElementById("imageFile");
+      const file = fileInput.files[0];
+      if (!file) return;
+
+      const formData = new FormData();
+      formData.append("image", file);
+
+      const res = await fetch(getBaseUrl() + "/api/media/upload-image", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + accessToken },
+        body: formData
+      });
+      const data = await res.json();
+      if (!res.ok) return alert(data.error || "Image upload failed");
+
+      attachedImageNote = `${data.fileName} (${data.mimeType}, ${Math.round(data.sizeBytes / 1024)} KB)`;
+      document.getElementById("imageInfo").textContent = "Attached: " + attachedImageNote;
+    }
+
+    function addBubble(role, text) {
+      const box = document.getElementById("chatBox");
+      const div = document.createElement("div");
+      div.className = "msg " + (role === "user" ? "user" : "ai");
+      div.textContent = text;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function sendMessage() {
+      const msgEl = document.getElementById("messageInput");
+      const message = msgEl.value.trim();
+      if (!message && !attachedImageNote) return;
+
+      addBubble("user", message || "[Attached Gallery Image]");
+      msgEl.value = "";
+
+      const res = await fetch(getBaseUrl() + "/api/chat", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + accessToken
+        },
+        body: JSON.stringify({
+          message,
+          messages: history,
+          imageNote: attachedImageNote || undefined
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        addBubble("ai", "Error: " + (data.error || "Failed to get response"));
+        return;
+      }
+
+      lastAiReply = data.reply;
+      history.push({ role: "user", content: message || attachedImageNote });
+      history.push({ role: "assistant", content: data.reply });
+      addBubble("ai", data.reply);
+
+      const hooksArea = document.getElementById("hooksArea");
+      hooksArea.innerHTML = "";
+      if (data.hooks?.generateImagePrompt) {
+        hooksArea.innerHTML += `<div class="hook-box"><strong>AI Image Prompt:</strong><br/>${data.hooks.generateImagePrompt}</div>`;
+      }
+      if (data.hooks?.editVideo10sSpec) {
+        hooksArea.innerHTML += `<div class="hook-box"><strong>10s Video Edit Spec:</strong><br/>${data.hooks.editVideo10sSpec}</div>`;
+      }
+    }
+
+    function startVoiceInput() {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) return alert("ဒီ Browser မှာ Voice Input မရပါ။ Chrome ဖြင့် စမ်းကြည့်ပါ။");
+      const rec = new SpeechRec();
+      rec.lang = "my-MM";
+      rec.onresult = (e) => {
+        document.getElementById("messageInput").value = e.results[0][0].transcript;
+      };
+      rec.start();
+    }
+
+    function speakLastAi() {
+      if (!lastAiReply || !("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(lastAiReply);
+      utter.lang = /[က-အ]/.test(lastAiReply) ? "my-MM" : "en-US";
+      window.speechSynthesis.speak(utter);
+    }
+  </script>
+</body>
+</html>
